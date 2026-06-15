@@ -106,6 +106,49 @@ Without this setup, you'll likely run into errors like:
 
 > `Binary was compiled with 'CGO_ENABLED=0', go-sqlite3 requires cgo to work.`
 
+## Security
+
+This fork includes several hardening measures over the upstream project. The
+biggest risk with any WhatsApp MCP is the [lethal trifecta](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/):
+the agent reads untrusted content (incoming messages), has access to private
+data, and can send data out. A message from a stranger can contain a prompt
+injection that tricks the agent into exfiltrating your history. **Code cannot
+fully fix this — keep a human in the loop on sends and don't auto-process
+messages from unknown contacts.**
+
+What the hardening does:
+
+- **Local-only API + shared token**: the Go bridge now binds to `127.0.0.1:8080`
+  (not all interfaces) and requires a bearer token. On first run it generates
+  `whatsapp-bridge/store/auth_token` (mode `0600`); the Python server reads the
+  same file automatically. No configuration needed.
+- **Restricted file sending** (`send_file`): reading well-known secrets
+  (`~/.ssh`, `~/.aws`, `.env`, `*.pem`, `*.key`, the WhatsApp DBs, …) via the
+  send API is blocked. Set `WHATSAPP_ALLOWED_MEDIA_DIR` to one or more
+  directories (path-separated) to allow sending **only** from those paths.
+- **Path-traversal protection** (`download_media`): sender-controlled file names
+  and chat JIDs are sanitized so a malicious document can't be written outside
+  its chat folder.
+- **Tighter permissions**: `store/` and per-chat folders are `0700`, and the
+  databases and downloaded media are `0600`.
+- **Optional recipient allow-list**: set `WHATSAPP_ALLOWED_RECIPIENTS` to a
+  comma-separated list of phone numbers / JIDs to restrict who messages and
+  files can be sent to. With this set, even a successful prompt injection cannot
+  send your data to an attacker's number. Leaving it unset keeps the default
+  behavior (any recipient allowed).
+
+Recommended environment variables (set them on the **Python MCP server** for the
+allow-lists, and they are read by the bridge for media paths):
+
+```bash
+export WHATSAPP_ALLOWED_RECIPIENTS="3460000000,3461111111@s.whatsapp.net"
+export WHATSAPP_ALLOWED_MEDIA_DIR="/home/you/whatsapp-outbox"
+```
+
+The session credentials in `store/whatsapp.db` grant full access to your account
+and are stored unencrypted; keep them on an encrypted disk and delete the `store/`
+databases when you are not using the bridge.
+
 ## Architecture Overview
 
 This application consists of two main components:

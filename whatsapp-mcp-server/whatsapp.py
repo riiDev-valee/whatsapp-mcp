@@ -9,6 +9,36 @@ import audio
 
 MESSAGES_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'whatsapp-bridge', 'store', 'messages.db')
 WHATSAPP_API_BASE_URL = "http://localhost:8080/api"
+AUTH_TOKEN_PATH = os.path.join(os.path.dirname(MESSAGES_DB_PATH), 'auth_token')
+
+
+def _auth_headers() -> dict:
+    """Return the bearer-token header shared with the Go bridge, if available."""
+    try:
+        with open(AUTH_TOKEN_PATH, 'r') as f:
+            token = f.read().strip()
+        if token:
+            return {"Authorization": f"Bearer {token}"}
+    except OSError:
+        pass
+    return {}
+
+
+def _recipient_allowed(recipient: str) -> bool:
+    """Enforce an optional outbound recipient allow-list.
+
+    Set WHATSAPP_ALLOWED_RECIPIENTS to a comma-separated list of phone numbers
+    or JIDs to restrict who messages/files can be sent to. This mitigates the
+    "lethal trifecta": even if a prompt injection makes the agent call a send
+    tool, it cannot exfiltrate data to an attacker-controlled number. When the
+    variable is unset, all recipients are allowed (no behavior change).
+    """
+    raw = os.environ.get("WHATSAPP_ALLOWED_RECIPIENTS", "").strip()
+    if not raw:
+        return True
+    allowed = {r.strip() for r in raw.split(",") if r.strip()}
+    candidates = {recipient.strip(), recipient.split("@", 1)[0].strip()}
+    return bool(candidates & allowed)
 
 @dataclass
 class Message:
@@ -627,6 +657,9 @@ def send_message(recipient: str, message: str) -> Tuple[bool, str]:
         # Validate input
         if not recipient:
             return False, "Recipient must be provided"
+
+        if not _recipient_allowed(recipient):
+            return False, "Recipient is not in WHATSAPP_ALLOWED_RECIPIENTS"
         
         url = f"{WHATSAPP_API_BASE_URL}/send"
         payload = {
@@ -634,7 +667,7 @@ def send_message(recipient: str, message: str) -> Tuple[bool, str]:
             "message": message,
         }
         
-        response = requests.post(url, json=payload)
+        response = requests.post(url, json=payload, headers=_auth_headers())
         
         # Check if the request was successful
         if response.status_code == 200:
@@ -655,6 +688,9 @@ def send_file(recipient: str, media_path: str) -> Tuple[bool, str]:
         # Validate input
         if not recipient:
             return False, "Recipient must be provided"
+
+        if not _recipient_allowed(recipient):
+            return False, "Recipient is not in WHATSAPP_ALLOWED_RECIPIENTS"
         
         if not media_path:
             return False, "Media path must be provided"
@@ -668,7 +704,7 @@ def send_file(recipient: str, media_path: str) -> Tuple[bool, str]:
             "media_path": media_path
         }
         
-        response = requests.post(url, json=payload)
+        response = requests.post(url, json=payload, headers=_auth_headers())
         
         # Check if the request was successful
         if response.status_code == 200:
@@ -689,6 +725,9 @@ def send_audio_message(recipient: str, media_path: str) -> Tuple[bool, str]:
         # Validate input
         if not recipient:
             return False, "Recipient must be provided"
+
+        if not _recipient_allowed(recipient):
+            return False, "Recipient is not in WHATSAPP_ALLOWED_RECIPIENTS"
         
         if not media_path:
             return False, "Media path must be provided"
@@ -708,7 +747,7 @@ def send_audio_message(recipient: str, media_path: str) -> Tuple[bool, str]:
             "media_path": media_path
         }
         
-        response = requests.post(url, json=payload)
+        response = requests.post(url, json=payload, headers=_auth_headers())
         
         # Check if the request was successful
         if response.status_code == 200:
@@ -741,7 +780,7 @@ def download_media(message_id: str, chat_jid: str) -> Optional[str]:
             "chat_jid": chat_jid
         }
         
-        response = requests.post(url, json=payload)
+        response = requests.post(url, json=payload, headers=_auth_headers())
         
         if response.status_code == 200:
             result = response.json()
